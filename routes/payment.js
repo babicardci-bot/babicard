@@ -357,7 +357,8 @@ router.post('/simulate', authenticateToken, requireAdmin, async (req, res) => {
 });
 
 // ============ MOBILE MONEY (GeniusPay) ============
-const GENIUS_API_URL = 'https://pay.genius.ci/api/v1/merchant';
+// Nouvelle base URL GeniusPay (l'ancienne pay.genius.ci est dépréciée depuis 12/2026)
+const GENIUS_API_URL = process.env.GENIUS_API_URL || 'https://geniuspay.ci/api/v1/merchant';
 const GENIUS_API_KEY = process.env.GENIUS_API_KEY;
 const GENIUS_API_SECRET = process.env.GENIUS_API_SECRET;
 
