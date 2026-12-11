@@ -97,13 +97,15 @@ function showSection(name, el) {
     'promo-requests': 'Demandes de Prix Promo',
     withdrawals: 'Demandes de Retrait',
     'cost-prices': 'Prix de revient',
-    appearance: 'Apparence du site'
+    appearance: 'Apparence du site',
+    security: 'Journal de sécurité'
   };
   document.getElementById('topbarTitle').textContent = titles[name] || name;
 
   // Load section data
   switch (name) {
     case 'dashboard': loadDashboard(); break;
+    case 'security': loadSecurityLog(); break;
     case 'products': loadAdminProducts(); break;
     case 'cards': loadCardsSection(); break;
     case 'orders': loadAdminOrders(); break;
@@ -1251,16 +1253,64 @@ async function loadUsers() {
 async function changeUserRole(userId, newRole) {
   const label = newRole === 'admin' ? 'administrateur' : 'client';
   if (!confirm(`Changer le rôle de cet utilisateur en ${label} ?`)) return;
+  let admin_password;
+  if (newRole === 'admin') {
+    admin_password = prompt('Confirmez avec VOTRE mot de passe administrateur :');
+    if (!admin_password) return;
+  }
   try {
     const res = await adminFetch(`/admin/users/${userId}/role`, {
       method: 'PUT',
-      body: JSON.stringify({ role: newRole })
+      body: JSON.stringify({ role: newRole, admin_password })
     });
     const data = await res.json();
     if (res.ok) { showToast(data.message, 'success'); loadUsers(); }
     else showToast(data.error || 'Erreur', 'error');
   } catch (err) {
     showToast('Erreur réseau', 'error');
+  }
+}
+
+// ============ JOURNAL DE SÉCURITÉ ============
+const SENSITIVE_ACTIONS = ['REVEAL_CARD', 'DATABASE_BACKUP', 'change_role', 'change_role_denied', 'FORCE_PAY_DELIVER',
+  'refund_order', 'APPROVE_REFUND', 'process_withdrawal', 'delete_user', 'EXPORT_GENIUSPAY', 'update_seller_status'];
+
+async function loadSecurityLog() {
+  const table = document.getElementById('securityLogTable');
+  const ipsEl = document.getElementById('securityIps');
+  try {
+    const res = await adminFetch('/admin/security-log?limit=500');
+    const data = await res.json();
+    if (!res.ok) { table.innerHTML = `<p style="color:#ef4444">${esc(data.error || 'Erreur')}</p>`; return; }
+    const { logs = [], ips = [], total = 0 } = data;
+
+    ipsEl.innerHTML = `
+      <h3 style="margin:0 0 8px;font-size:1rem">Adresses IP utilisées (${ips.length})</h3>
+      <div class="admin-table-wrap" style="margin-bottom:24px"><table class="admin-table">
+        <thead><tr><th>IP</th><th>Actions</th><th>Première fois</th><th>Dernière fois</th></tr></thead>
+        <tbody>${ips.map(i => `<tr${i.actions <= 3 ? ' style="background:rgba(245,158,11,0.12)"' : ''}>
+          <td style="font-family:monospace">${esc(i.ip || '?')}${i.actions <= 3 ? ' <span title="IP rarement vue : vérifiez qu\'il s\'agit bien de vous">⚠️</span>' : ''}</td>
+          <td>${i.actions}</td><td style="font-size:0.78rem">${esc(i.first_seen)}</td><td style="font-size:0.78rem">${esc(i.last_seen)}</td>
+        </tr>`).join('')}</tbody>
+      </table></div>`;
+
+    if (logs.length === 0) { table.innerHTML = '<p style="color:var(--text-muted)">Aucune action enregistrée.</p>'; return; }
+    table.innerHTML = `
+      <h3 style="margin:0 0 8px;font-size:1rem">Dernières actions (${logs.length} sur ${total})</h3>
+      <div class="admin-table-wrap"><table class="admin-table">
+        <thead><tr><th>Date</th><th>Action</th><th>Cible</th><th>Admin</th><th>IP</th></tr></thead>
+        <tbody>${logs.map(l => {
+          const sensitive = SENSITIVE_ACTIONS.includes(l.action);
+          return `<tr${sensitive ? ' style="background:rgba(239,68,68,0.10)"' : ''}>
+            <td style="font-size:0.78rem;white-space:nowrap">${esc(l.created_at)}</td>
+            <td>${sensitive ? '🔴 ' : ''}<strong>${esc(l.action)}</strong></td>
+            <td style="font-size:0.8rem">${esc(l.target || '')}</td>
+            <td style="font-size:0.8rem">${esc(l.admin_email)}</td>
+            <td style="font-family:monospace;font-size:0.8rem">${esc(l.ip || '')}</td>
+          </tr>`; }).join('')}</tbody>
+      </table></div>`;
+  } catch (err) {
+    table.innerHTML = '<p style="color:#ef4444">Erreur réseau.</p>';
   }
 }
 
@@ -1385,26 +1435,39 @@ function openSellerModal(userId, status, commission, note, shopName, idDocUrl, a
   // Documents
   const docsEl = document.getElementById('sellerModalDocs');
   if (docsEl) {
+    // Seuls les chemins générés par l'upload sont acceptés (une valeur piégée n'est jamais insérée dans la page)
+    const DOC_URL = /^\/uploads\/seller-docs\/seller_doc_[0-9a-f-]{36}\.(jpg|png|webp|pdf)$/;
     const isImg = url => /\.(jpg|jpeg|png|webp)$/i.test(url);
-    const withToken = url => url ? `${url}?token=${encodeURIComponent(authToken)}` : url;
-    const docLink = (label, url) => {
+    const docLink = (label, url, slot) => {
       if (!url) return `<div class="doc-item doc-missing">📄 ${label} — <em>Non fourni</em></div>`;
-      const authedUrl = withToken(url);
-      if (isImg(url)) {
-        return `<div class="doc-item">
-          <span class="doc-label">📄 ${label}</span>
-          <a href="${authedUrl}" target="_blank"><img src="${authedUrl}" class="doc-thumb" alt="${label}"></a>
-          <a href="${authedUrl}" target="_blank" class="doc-link">Voir en grand ↗</a>
-        </div>`;
-      }
-      return `<div class="doc-item">
+      if (!DOC_URL.test(url)) return `<div class="doc-item doc-missing">⚠️ ${label} — <em>Lien invalide ou suspect (non affiché)</em></div>`;
+      return `<div class="doc-item" id="sellerDoc-${slot}">
         <span class="doc-label">📄 ${label}</span>
-        <a href="${authedUrl}" target="_blank" class="doc-link">📎 Ouvrir le fichier ↗</a>
+        <em style="font-size:0.8rem;color:#888">Chargement…</em>
       </div>`;
     };
     docsEl.innerHTML =
-      docLink("Pièce d'identité", idDocUrl) +
-      docLink("Registre de commerce", addressDocUrl);
+      docLink("Pièce d'identité", idDocUrl, 'id') +
+      docLink("Registre de commerce", addressDocUrl, 'addr');
+
+    // Chargement authentifié (en-tête Authorization) puis affichage via URL blob: locale
+    const loadDoc = async (url, slot, label) => {
+      const el = document.getElementById(`sellerDoc-${slot}`);
+      if (!el) return;
+      try {
+        const r = await fetch(url, { headers: { Authorization: `Bearer ${authToken}` } });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const blobUrl = URL.createObjectURL(await r.blob());
+        el.innerHTML = `<span class="doc-label">📄 ${label}</span>` + (isImg(url)
+          ? `<a href="${blobUrl}" target="_blank" rel="noopener"><img src="${blobUrl}" class="doc-thumb" alt=""></a>
+             <a href="${blobUrl}" target="_blank" rel="noopener" class="doc-link">Voir en grand ↗</a>`
+          : `<a href="${blobUrl}" target="_blank" rel="noopener" class="doc-link">📎 Ouvrir le fichier ↗</a>`);
+      } catch (e) {
+        el.innerHTML = `<span class="doc-label">📄 ${label}</span> <em style="color:#ef4444">Impossible de charger le document</em>`;
+      }
+    };
+    if (idDocUrl && DOC_URL.test(idDocUrl)) loadDoc(idDocUrl, 'id', "Pièce d'identité");
+    if (addressDocUrl && DOC_URL.test(addressDocUrl)) loadDoc(addressDocUrl, 'addr', 'Registre de commerce');
   }
 
   document.getElementById('sellerModalOverlay').style.display = 'block';

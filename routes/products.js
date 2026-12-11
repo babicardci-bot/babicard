@@ -203,8 +203,11 @@ router.post('/:id/reviews', authenticateToken, (req, res) => {
     const productId = req.params.id;
     const userId = req.user.id;
 
-    if (!rating || rating < 1 || rating > 5) {
+    if (!Number.isInteger(Number(rating)) || Number(rating) < 1 || Number(rating) > 5) {
       return res.status(400).json({ error: 'La note doit être entre 1 et 5.' });
+    }
+    if (comment != null && (typeof comment !== 'string' || comment.length > 1000)) {
+      return res.status(400).json({ error: 'Commentaire invalide (1000 caractères maximum).' });
     }
 
     const product = db.prepare('SELECT id FROM products WHERE id = ? AND is_active = 1').get(productId);

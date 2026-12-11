@@ -232,7 +232,7 @@ router.get('/track/:orderId/:token', (req, res) => {
       .update(`track:${order.id}:${order.user_id}`)
       .digest('hex').substring(0, 32);
 
-    if (token !== expected) return res.status(404).json({ error: 'Lien invalide.' });
+    if (typeof token !== 'string' || token.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected))) return res.status(404).json({ error: 'Lien invalide.' });
 
     const items = db.prepare(`
       SELECT p.name as product_name, oi.unit_price, p.category

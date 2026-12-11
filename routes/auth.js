@@ -192,7 +192,7 @@ router.post('/login', async (req, res) => {
         return res.status(429).json({ error: 'Trop de tentatives. Compte bloqué 30 minutes.' });
       }
       db.prepare('UPDATE users SET login_attempts = ? WHERE id = ?').run(newAttempts, user.id);
-      return res.status(401).json({ error: `Email ou mot de passe incorrect. ${MAX_ATTEMPTS - newAttempts} tentative(s) restante(s).` });
+      return res.status(401).json({ error: 'Email ou mot de passe incorrect.' });
     }
 
     // Block unverified accounts — only allow login if explicitly verified (= 1)
@@ -333,6 +333,9 @@ router.post('/avatar', authenticateToken, (req, res) => {
   try {
     const { avatar } = req.body;
     if (!avatar) return res.status(400).json({ error: 'Avatar requis.' });
+    if (typeof avatar !== 'string' || !/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(avatar)) {
+      return res.status(400).json({ error: 'Format d\'image invalide (PNG, JPEG ou WEBP).' });
+    }
     // Limit size ~500KB base64
     if (avatar.length > 700000) return res.status(400).json({ error: 'Image trop grande. Maximum 500KB.' });
     const db = getDb();
@@ -437,8 +440,11 @@ router.post('/change-password', authenticateToken, async (req, res) => {
     if (!current_password || !new_password) {
       return res.status(400).json({ error: 'Mot de passe actuel et nouveau mot de passe sont obligatoires.' });
     }
-    if (new_password.length < 8) {
+    if (typeof new_password !== 'string' || new_password.length < 8) {
       return res.status(400).json({ error: 'Le nouveau mot de passe doit contenir au moins 8 caractères.' });
+    }
+    if (!/[A-Z]/.test(new_password) || !/[a-z]/.test(new_password) || !/[0-9]/.test(new_password)) {
+      return res.status(400).json({ error: 'Le mot de passe doit contenir au moins une majuscule, une minuscule et un chiffre.' });
     }
 
     const db = getDb();
@@ -617,7 +623,7 @@ router.get('/unsubscribe', (req, res) => {
       .update(`unsub:${user.id}:${user.email}`)
       .digest('hex');
 
-    if (token !== expected) return res.status(400).send('Lien invalide ou expiré.');
+    if (typeof token !== 'string' || token.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected))) return res.status(400).send('Lien invalide ou expiré.');
 
     db.prepare('UPDATE users SET marketing_emails = 0 WHERE id = ?').run(user.id);
     res.send(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Désinscription</title></head>

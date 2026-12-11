@@ -71,6 +71,10 @@
         <span class="menu-icon">🎨</span>
         <span>Apparence</span>
       </a>
+      <a href="#" class="menu-item" data-section="security" onclick="showSection('security', this)">
+        <span class="menu-icon">🛡️</span>
+        <span>Journal de sécurité</span>
+      </a>
       <a href="#" class="menu-item" data-section="account" onclick="showSection('account', this)">
         <span class="menu-icon">🔒</span>
         <span>Mon Compte</span>
@@ -362,6 +366,18 @@
     </section>
 
     <!-- ===== SECTION REMBOURSEMENTS ===== -->
+    <section class="admin-section" id="section-security">
+      <div class="section-toolbar">
+        <h2>🛡️ Journal de sécurité</h2>
+        <button class="btn-secondary" onclick="loadSecurityLog()">🔄 Actualiser</button>
+      </div>
+      <p style="color:var(--text-muted);font-size:0.85rem;margin:0 0 16px">Toutes les actions effectuées avec un compte admin, avec l'adresse IP. Une IP inconnue ou une action que vous n'avez pas faite peut signaler une intrusion.</p>
+      <div id="securityIps"></div>
+      <div id="securityLogTable">
+        <div class="loading-center"><div class="loading-spinner"></div></div>
+      </div>
+    </section>
+
     <section class="admin-section" id="section-refunds">
       <div class="section-toolbar">
         <h2>↩️ Demandes de remboursement</h2>

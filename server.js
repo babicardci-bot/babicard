@@ -21,6 +21,11 @@ if (!process.env.SITE_URL) {
   console.warn('[WARNING] SITE_URL manquante. Les liens dans les emails de reset/vérification pointeront vers localhost.');
 }
 
+// Djamo : sans DJAMO_API_URL, les paiements partent vers l'environnement de TEST (staging)
+if (process.env.NODE_ENV === 'production' && !process.env.DJAMO_API_URL) {
+  console.error('[SECURITY WARNING] DJAMO_API_URL non définie — les paiements Djamo utilisent l\'API de staging !');
+}
+
 // Avertissement si l'OTP admin/vendeur est désactivé
 if (process.env.DISABLE_ADMIN_OTP === 'true') {
   console.warn('[SECURITY WARNING] DISABLE_ADMIN_OTP=true — le second facteur OTP est désactivé pour les admins et vendeurs.');
@@ -194,13 +199,10 @@ const persistentUploadsDir = process.env.DB_PATH
   : null;
 
 // Protéger les documents KYC vendeurs — accès admin uniquement
-// Accepte le token en query param (?token=...) car les balises <img> et <a>
-// ne peuvent pas envoyer de header Authorization.
+// L'admin charge les documents via fetch() + en-tête Authorization, puis les affiche en blob:.
 app.use('/uploads/seller-docs', (req, res, next) => {
   const { authenticateToken } = require('./middleware/auth');
-  if (req.query.token && !req.headers['authorization']) {
-    req.headers['authorization'] = `Bearer ${req.query.token}`;
-  }
+  // Le token doit venir de l'en-tête Authorization (jamais de l'URL : historique, logs)
   authenticateToken(req, res, () => {
     if (!req.user || req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Accès réservé aux administrateurs.' });
@@ -255,6 +257,8 @@ const adminLimiter = rateLimit({
 const { authenticateToken, requireAdmin } = require('./middleware/auth');
 app.use('/api/admin', adminLimiter, authenticateToken, requireAdmin, require('./routes/admin'));
 app.use('/api/sellers/withdraw', withdrawalLimiter);
+// Upload de documents KYC — 10 par heure et par IP (évite de remplir le disque)
+app.use('/api/sellers/upload-doc', rateLimit({ windowMs: 60 * 60 * 1000, max: 10, message: { error: 'Trop d\'envois de documents, réessayez dans 1 heure.' }, standardHeaders: true, legacyHeaders: false }));
 app.use('/api/sellers', require('./routes/sellers'));
 app.use('/api/settings', require('./routes/settings'));
 app.use('/api/promos', require('./routes/promos'));
@@ -304,7 +308,7 @@ app.use((err, req, res, next) => {
   console.error('Erreur serveur:', err.stack);
   const status = err.status || err.statusCode || 500;
   res.status(status).json({
-    error: err.message || 'Erreur interne du serveur',
+    error: status < 500 ? (err.message || 'Requête invalide') : 'Erreur interne du serveur',
     ...(process.env.NODE_ENV === 'development' && { stack: err.stack })
   });
 });

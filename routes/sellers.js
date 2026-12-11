@@ -33,7 +33,7 @@ const docUpload = multer({
     },
     filename: (req, file, cb) => {
       // UUID-based filename to prevent path traversal
-      const { v4: uuidv4 } = require('uuid');
+      const uuidv4 = () => require('crypto').randomUUID();
       const mimeToExt = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'application/pdf': '.pdf' };
       const ext = mimeToExt[file.mimetype] || '.jpg';
       cb(null, `seller_doc_${uuidv4()}${ext}`);
@@ -95,6 +95,11 @@ router.post('/apply', authenticateToken, (req, res) => {
     }
     if (!id_doc_url) {
       return res.status(400).json({ error: 'La pièce d\'identité (CNI ou passeport) est obligatoire.' });
+    }
+    // Seuls les chemins produits par /upload-doc sont acceptés (anti-injection dans l'admin)
+    const DOC_URL = /^\/uploads\/seller-docs\/seller_doc_[0-9a-f-]{36}\.(jpg|png|webp|pdf)$/;
+    if (!DOC_URL.test(String(id_doc_url)) || (address_doc_url && !DOC_URL.test(String(address_doc_url)))) {
+      return res.status(400).json({ error: 'Document invalide. Veuillez le téléverser à nouveau.' });
     }
     const existing = db.prepare('SELECT id FROM seller_profiles WHERE user_id = ?').get(req.user.id);
     if (existing) {
@@ -525,7 +530,7 @@ router.post('/withdraw', authenticateToken, requireSeller, async (req, res) => {
     if (!payment_method || !['wave', 'orange_money'].includes(payment_method)) {
       return res.status(400).json({ error: 'Méthode de paiement invalide.' });
     }
-    if (!payment_number || payment_number.trim().length < 8) {
+    if (!payment_number || typeof payment_number !== 'string' || !/^\+?[\d\s-]{8,20}$/.test(payment_number.trim())) {
       return res.status(400).json({ error: 'Numéro de paiement invalide.' });
     }
 

@@ -67,7 +67,8 @@ function generateToken(userId, tokenVersion = 0) {
 function logAdminAction(req, action, target = null, details = null) {
   try {
     const db = getDb();
-    const ip = req.headers['x-forwarded-for']?.split(',')[0] || req.socket?.remoteAddress || 'unknown';
+    // req.ip (trust proxy = 1) : IP ajoutée par le proxy Railway, non falsifiable par le client
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
     db.prepare(`INSERT INTO admin_logs (admin_id, admin_email, action, target, details, ip) VALUES (?, ?, ?, ?, ?, ?)`)
       .run(req.user.id, req.user.email, action, target, details ? JSON.stringify(details) : null, ip);
   } catch (e) {

@@ -50,7 +50,7 @@ const productImgUpload = multer({
     destination: (req, file, cb) => cb(null, productImgDir),
     filename: (req, file, cb) => {
       // Use UUID-based filename, ignore original extension to prevent path traversal
-      const { v4: uuidv4 } = require('uuid');
+      const uuidv4 = () => require('crypto').randomUUID();
       const mimeToExt = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' };
       const ext = mimeToExt[file.mimetype] || '.jpg';
       cb(null, `product_${uuidv4()}${ext}`);
@@ -375,13 +375,22 @@ router.get('/users', (req, res) => {
 });
 
 // PUT /api/admin/users/:id/role — Change user role
-router.put('/users/:id/role', (req, res) => {
+router.put('/users/:id/role', async (req, res) => {
   try {
-    const { role } = req.body;
+    const { role, admin_password } = req.body;
     if (!['client', 'admin'].includes(role)) {
       return res.status(400).json({ error: 'Rôle invalide. Valeurs acceptées: client, admin.' });
     }
     const db = getDb();
+    // Promotion admin = accès total : exiger le mot de passe (une session volée ne suffit pas)
+    if (role === 'admin') {
+      const me = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+      const ok = admin_password && me && await require('bcryptjs').compare(String(admin_password), me.password_hash);
+      if (!ok) {
+        logAdminAction(req, 'change_role_denied', `user:${req.params.id}`, { reason: 'mot de passe incorrect' });
+        return res.status(403).json({ error: 'Mot de passe administrateur incorrect.' });
+      }
+    }
     const user = db.prepare('SELECT id, role FROM users WHERE id = ?').get(req.params.id);
     if (!user) return res.status(404).json({ error: 'Utilisateur non trouvé.' });
     if (user.id === req.user.id) return res.status(400).json({ error: 'Vous ne pouvez pas modifier votre propre rôle.' });
@@ -1512,6 +1521,24 @@ router.get('/exports/geniuspay', (req, res) => {
   } catch (err) {
     console.error('Erreur export GeniusPay:', err);
     res.status(500).json({ error: 'Erreur export.' });
+  }
+});
+
+// GET /api/admin/security-log — journal des actions admin (date, action, cible, IP) + résumé par IP
+router.get('/security-log', (req, res) => {
+  try {
+    const db = getDb();
+    const limit = Math.min(1000, Math.max(1, parseInt(req.query.limit, 10) || 300));
+    const logs = db.prepare('SELECT id, admin_email, action, target, details, ip, created_at FROM admin_logs ORDER BY id DESC LIMIT ?').all(limit);
+    const ips = db.prepare(`
+      SELECT ip, COUNT(*) as actions, MIN(created_at) as first_seen, MAX(created_at) as last_seen
+      FROM admin_logs GROUP BY ip ORDER BY last_seen DESC
+    `).all();
+    const total = db.prepare('SELECT COUNT(*) as c FROM admin_logs').get().c;
+    res.json({ logs, ips, total });
+  } catch (err) {
+    console.error('Erreur security-log:', err);
+    res.status(500).json({ error: 'Erreur chargement du journal.' });
   }
 });
 

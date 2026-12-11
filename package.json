@@ -21,13 +21,15 @@
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
     "multer": "^1.4.5-lts.1",
-    "nodemailer": "^6.9.9",
+    "nodemailer": "^10.6.6",
     "qrcode": "^1.5.4",
-    "speakeasy": "^2.0.0",
-    "uuid": "^9.0.0"
+    "speakeasy": "^2.0.0"
   },
   "devDependencies": {
     "nodemon": "^3.1.0",
     "sharp": "^0.34.5"
+  },
+  "overrides": {
+    "qs": "^6.17.2"
   }
 }
