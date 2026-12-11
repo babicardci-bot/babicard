@@ -13,13 +13,22 @@ async function sendViaBrevo(mailOptions) {
     htmlContent: mailOptions.html
   };
 
-  const response = await axios.post('https://api.brevo.com/v3/smtp/email', payload, {
-    headers: {
-      'api-key': apiKey,
-      'Content-Type': 'application/json',
-      'Accept': 'application/json'
-    }
-  });
+  if (mailOptions.attachment) payload.attachment = mailOptions.attachment;
+
+  let response;
+  try {
+    response = await axios.post('https://api.brevo.com/v3/smtp/email', payload, {
+      headers: {
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      }
+    });
+  } catch (err) {
+    // Journaliser la raison exacte donnée par Brevo (clé invalide, expéditeur non validé, quota, pièce jointe refusée…)
+    console.error(`[EMAIL] Brevo a refusé l'envoi à ${mailOptions.to} (« ${mailOptions.subject} ») — HTTP ${err.response?.status}:`, JSON.stringify(err.response?.data || err.message));
+    throw err;
+  }
 
   console.log(`[EMAIL] Brevo envoyé à ${mailOptions.to} — status: ${response.status}`);
   return { success: true };
@@ -1031,11 +1040,10 @@ async function sendBackupEmail(backupPath, date, sizeMb) {
 
   // Brevo avec pièce jointe
   if (process.env.BREVO_API_KEY) {
-    await axios.post('https://api.brevo.com/v3/smtp/email', {
-      sender: { email: process.env.EMAIL_USER || 'noreply@babicard.ci', name: 'Babicard.ci' },
-      to: [{ email: adminEmail }],
+    await sendViaBrevo({
+      to: adminEmail,
       subject: `✅ Backup Babicard.ci — ${date}`,
-      htmlContent: `
+      html: `
         <div style="font-family:Inter,sans-serif;background:#0f0f1a;padding:32px;border-radius:12px;max-width:480px;margin:auto;">
           <h2 style="color:#22c55e;margin:0 0 16px;">✅ Backup réussi</h2>
           <p style="color:#a0a0c0;margin:0 0 8px;">Date : <strong style="color:#fff">${date}</strong></p>
@@ -1043,7 +1051,7 @@ async function sendBackupEmail(backupPath, date, sizeMb) {
           <p style="color:#606080;font-size:0.8rem;">La base de données babicard.db est jointe à cet email.</p>
         </div>`,
       attachment: [{ content: fileContent, name: `babicard-${date}.db` }]
-    }, { headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json', 'Accept': 'application/json' } });
+    });
     console.log(`[BACKUP] Email envoyé à ${adminEmail}`);
     return;
   }

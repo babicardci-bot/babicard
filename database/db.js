@@ -648,6 +648,26 @@ function migrateDatabase(db) {
     }
   } catch(e) { console.error('Migration seller_earnings reversed:', e.message); }
 
+  // Secours 2026-12-11 : 2FA TOTP activée sur le compte admin principal sans action du propriétaire
+  // → désactivation unique + invalidation de toutes les sessions admin + liste des admins dans les logs
+  try {
+    const key = 'admin_2fa_reset_2026_12_11';
+    const done = db.prepare('SELECT value FROM site_settings WHERE key = ?').get(key);
+    if (!done) {
+      const admin = db.prepare("SELECT id, two_fa_enabled FROM users WHERE email = 'babicardci@gmail.com'").get();
+      if (admin) {
+        db.prepare('UPDATE users SET two_fa_enabled = 0, two_fa_secret = NULL, login_attempts = 0, login_locked_until = NULL WHERE id = ?').run(admin.id);
+        console.warn(`[SECURITE] 2FA du compte admin principal réinitialisée (était activée : ${admin.two_fa_enabled ? 'OUI' : 'non'}).`);
+      }
+      const r = db.prepare("UPDATE users SET token_version = token_version + 1 WHERE role = 'admin'").run();
+      console.warn(`[SECURITE] ${r.changes} session(s) admin invalidée(s).`);
+      const admins = db.prepare("SELECT id, email, created_at, two_fa_enabled FROM users WHERE role = 'admin' ORDER BY id").all();
+      console.warn(`[SECURITE] Comptes admin (${admins.length}) :`);
+      for (const a of admins) console.warn(`[SECURITE]   #${a.id} ${a.email} — créé le ${a.created_at}${a.two_fa_enabled ? ' — 2FA active' : ''}`);
+      db.prepare('INSERT OR IGNORE INTO site_settings (key, value) VALUES (?, ?)').run(key, new Date().toISOString());
+    }
+  } catch (e) { console.error('Migration reset 2FA admin:', e.message); }
+
   console.log('Migration vérifiée.');
 }
 
