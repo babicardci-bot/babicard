@@ -1334,9 +1334,10 @@ router.put('/withdrawals/:id/process', (req, res) => {
       }
     }
 
-    db.prepare(`
-      UPDATE withdrawal_requests SET status = ?, admin_note = ?, processed_at = CURRENT_TIMESTAMP WHERE id = ?
+    const upd = db.prepare(`
+      UPDATE withdrawal_requests SET status = ?, admin_note = ?, processed_at = CURRENT_TIMESTAMP WHERE id = ? AND status != 'paid'
     `).run(status, admin_note || '', req.params.id);
+    if (upd.changes === 0) return res.status(400).json({ error: 'Cette demande est déjà payée.' });
 
     // If paid, mark earnings as withdrawn
     if (status === 'paid') {
@@ -1352,8 +1353,13 @@ router.put('/withdrawals/:id/process', (req, res) => {
             db.prepare("UPDATE seller_earnings SET status = 'withdrawn' WHERE id = ?").run(earning.id);
             remaining -= earning.net_amount;
           } else {
-            // Split would be complex, mark as withdrawn anyway if close enough
-            db.prepare("UPDATE seller_earnings SET status = 'withdrawn' WHERE id = ?").run(earning.id);
+            // Retrait partiel d'un gain : on scinde la ligne pour ne pas faire perdre la différence au vendeur.
+            // La partie retirée devient une ligne 'withdrawn', le reste reste 'available'.
+            db.prepare("UPDATE seller_earnings SET net_amount = net_amount - ? WHERE id = ?").run(remaining, earning.id);
+            db.prepare(`
+              INSERT INTO seller_earnings (seller_id, order_id, order_item_id, sale_amount, commission_amount, net_amount, status, created_at)
+              VALUES (?, ?, ?, 0, 0, ?, 'withdrawn', ?)
+            `).run(earning.seller_id, earning.order_id, earning.order_item_id, remaining, earning.created_at);
             remaining = 0;
           }
         }

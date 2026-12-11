@@ -3,11 +3,21 @@ const router = express.Router();
 const { getDb } = require('../database/db');
 const { authenticateToken } = require('../middleware/auth');
 
+// Champs internes à ne jamais exposer publiquement (prix d'achat = marges, demandes promo vendeurs)
+const PRIVATE_FIELDS = ['cost_price', 'promo_price_requested', 'promo_request_status', 'promo_request_seller_id'];
+function publicProduct(p) {
+  const out = { ...p };
+  for (const f of PRIVATE_FIELDS) delete out[f];
+  return out;
+}
+
 // GET /api/products - Public, with filters
 router.get('/', (req, res) => {
   try {
     const db = getDb();
-    const { category, platform, min_price, max_price, search, page = 1, limit = 20 } = req.query;
+    const { category, platform, min_price, max_price, search } = req.query;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
     const escapeLike = (s) => s.replace(/[%_\\]/g, '\\$&');
 
     let baseWhere = `p.is_active = 1 AND (p.seller_id IS NULL OR sp.status = 'approved')`;
@@ -72,7 +82,7 @@ router.get('/', (req, res) => {
     const enriched = db.prepare(query).all(...params);
 
     res.json({
-      products: enriched.map(p => ({ ...p, promo_price: p.best_promo_price || null })),
+      products: enriched.map(p => publicProduct({ ...p, promo_price: p.best_promo_price || null })),
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),
@@ -116,7 +126,7 @@ router.get('/featured', (req, res) => {
       ORDER BY sales_count DESC, available_stock DESC
       LIMIT 8
     `).all();
-    res.json({ products: featured });
+    res.json({ products: featured.map(publicProduct) });
   } catch (err) {
     console.error('Erreur featured:', err);
     res.status(500).json({ error: 'Erreur lors du chargement.' });
@@ -137,7 +147,7 @@ router.get('/:id', (req, res) => {
       'SELECT COUNT(*) as available FROM cards WHERE product_id = ? AND status = ?'
     ).get(product.id, 'available');
 
-    res.json({ product: { ...product, available_stock: stockInfo.available } });
+    res.json({ product: publicProduct({ ...product, available_stock: stockInfo.available }) });
   } catch (err) {
     console.error('Erreur product detail:', err);
     res.status(500).json({ error: 'Erreur lors du chargement du produit.' });

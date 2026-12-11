@@ -368,7 +368,7 @@ router.post('/:id/refund', authenticateToken, (req, res) => {
       to: process.env.ADMIN_EMAIL || 'support@babicard.ci',
       subject: `[REMBOURSEMENT] Nouvelle demande — Commande #${order.id}`,
       html: `<p>Une demande de remboursement a été soumise.</p>
-             <p><b>Client :</b> ${user?.name} (${user?.email})</p>
+             <p><b>Client :</b> ${String(user?.name || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')} (${String(user?.email || '').replace(/</g,'&lt;')})</p>
              <p><b>Commande :</b> #${order.id} — ${order.total_amount} FCFA</p>
              <p><b>Raison :</b> ${reason.trim().replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</p>
              <p><a href="${process.env.SITE_URL}/admin#refunds">Voir dans l'admin →</a></p>`
