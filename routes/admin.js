@@ -349,7 +349,7 @@ router.get('/users', (req, res) => {
 
     // Single query with LEFT JOIN — no N+1
     let enrichQuery = `
-      SELECT u.id, u.name, u.email, u.phone, u.role, u.created_at,
+      SELECT u.id, u.name, u.email, u.phone, u.role, u.created_at, u.is_blocked, u.blocked_reason,
         COUNT(o.id) as total_orders,
         COALESCE(SUM(CASE WHEN o.payment_status = 'paid' THEN o.total_amount ELSE 0 END), 0) as total_spent
       FROM users u
@@ -371,6 +371,28 @@ router.get('/users', (req, res) => {
   } catch (err) {
     console.error('Erreur admin users:', err);
     res.status(500).json({ error: 'Erreur lors du chargement des utilisateurs.' });
+  }
+});
+
+// PUT /api/admin/users/:id/block — Bloquer / débloquer un compte
+router.put('/users/:id/block', (req, res) => {
+  try {
+    const blocked = req.body.blocked === true || req.body.blocked === 1;
+    const db = getDb();
+    const user = db.prepare('SELECT id, role, email FROM users WHERE id = ?').get(req.params.id);
+    if (!user) return res.status(404).json({ error: 'Utilisateur non trouvé.' });
+    if (user.role === 'admin') return res.status(400).json({ error: 'Impossible de bloquer un administrateur.' });
+    if (blocked) {
+      db.prepare("UPDATE users SET is_blocked = 1, blocked_reason = 'bloque_admin', token_version = token_version + 1 WHERE id = ?").run(user.id);
+    } else {
+      // 'debloque_admin' : le blocage automatique des emails jetables ne le rebloquera pas
+      db.prepare("UPDATE users SET is_blocked = 0, blocked_reason = 'debloque_admin', login_attempts = 0, login_locked_until = NULL WHERE id = ?").run(user.id);
+    }
+    logAdminAction(req, blocked ? 'block_user' : 'unblock_user', `user:${user.id}`, { email: user.email });
+    res.json({ message: blocked ? 'Compte bloqué.' : 'Compte débloqué.' });
+  } catch (err) {
+    console.error('Erreur blocage utilisateur:', err);
+    res.status(500).json({ error: 'Erreur lors du blocage.' });
   }
 });
 

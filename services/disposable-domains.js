@@ -1,7 +1,7 @@
 // Services d'emails jetables / temporaires — inscriptions refusées.
 // Les sous-domaines sont aussi bloqués (ex. abc.mailinator.com).
 // Pour en ajouter sans redéployer : variable Railway BLOCKED_EMAIL_DOMAINS=dom1.com,dom2.com
-module.exports = [
+const DOMAINS = [
   // Utilisés contre Babicard
   'fldubai.com', 'euploading.com', 'mailnesia.com',
   // Mailinator et alias
@@ -46,3 +46,22 @@ module.exports = [
   'secmail.pro', '1secmail.com', '1secmail.net', '1secmail.org', 'kzccv.com', 'qiott.com', 'wwjmp.com',
   'esiix.com', 'xojxe.com', 'yoggm.com', 'oosln.com', 'vddaz.com', 'icznn.com', 'laafd.com', 'txcct.com',
 ];
+
+const BLOCKED = new Set([
+  ...DOMAINS,
+  ...(process.env.BLOCKED_EMAIL_DOMAINS || '').split(',').map(d => d.trim().toLowerCase()).filter(Boolean)
+]);
+
+// true si l'email appartient à un service jetable (sous-domaines inclus : abc.mailinator.com)
+function isDisposableEmail(email) {
+  const domain = String(email || '').toLowerCase().trim().split('@').pop().replace(/\.+$/, '');
+  if (!domain) return false;
+  if (BLOCKED.has(domain)) return true;
+  const parts = domain.split('.');
+  for (let i = 1; i < parts.length - 1; i++) {
+    if (BLOCKED.has(parts.slice(i).join('.'))) return true;
+  }
+  return false;
+}
+
+module.exports = { DOMAINS, isDisposableEmail };

@@ -1217,6 +1217,7 @@ async function loadUsers() {
                   <div style="display:flex;align-items:center;gap:8px">
                     <div style="width:30px;height:30px;background:linear-gradient(135deg,var(--admin-primary),#8b5cf6);border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:0.8rem;flex-shrink:0">${esc(u.name.charAt(0).toUpperCase())}</div>
                     <strong>${esc(u.name)}</strong>
+                    ${u.is_blocked ? `<span class="badge badge-failed" title="${u.blocked_reason === 'email_jetable' ? 'Email jetable' : 'Bloqué par un admin'}">⛔ Bloqué</span>` : ''}
                   </div>
                 </td>
                 <td style="font-size:0.82rem">${esc(u.email)}</td>
@@ -1234,6 +1235,8 @@ async function loadUsers() {
                     </button>
                   ` : ''}
                   ${u.role !== 'admin' ? `
+                    <button class="btn-sm btn-secondary" onclick="toggleUserBlock(${u.id}, ${u.is_blocked ? 'false' : 'true'})"
+                      title="${u.is_blocked ? 'Débloquer le compte' : 'Bloquer le compte'}">${u.is_blocked ? '✅ Débloquer' : '⛔ Bloquer'}</button>
                     <button class="btn-sm btn-danger" onclick="deleteUser(${u.id})" title="Supprimer l'utilisateur">
                       🗑️
                     </button>
@@ -1248,6 +1251,17 @@ async function loadUsers() {
   } catch (err) {
     showToast('Erreur chargement utilisateurs', 'error');
   }
+}
+
+async function toggleUserBlock(userId, blocked) {
+  if (!confirm(blocked ? 'Bloquer ce compte ? Il sera déconnecté et ne pourra plus se connecter.' : 'Débloquer ce compte ?')) return;
+  try {
+    const res = await adminFetch(`/admin/users/${userId}/block`, { method: 'PUT', body: JSON.stringify({ blocked }) });
+    const data = await res.json();
+    if (!res.ok) return showToast(data.error || 'Erreur', 'error');
+    showToast(data.message, 'success');
+    loadUsers();
+  } catch (e) { showToast('Erreur', 'error'); }
 }
 
 async function changeUserRole(userId, newRole) {

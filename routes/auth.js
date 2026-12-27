@@ -26,20 +26,7 @@ function isValidName(name) {
 }
 
 // Domaines email bloqués (jetables / utilisés pour des attaques) — extensible via BLOCKED_EMAIL_DOMAINS=dom1.com,dom2.com
-const BLOCKED_EMAIL_DOMAINS = new Set([
-  ...require('../services/disposable-domains'),
-  ...(process.env.BLOCKED_EMAIL_DOMAINS || '').split(',').map(d => d.trim().toLowerCase()).filter(Boolean)
-]);
-function isBlockedEmail(email) {
-  const domain = String(email).toLowerCase().trim().split('@').pop().replace(/\.+$/, '');
-  if (BLOCKED_EMAIL_DOMAINS.has(domain)) return true;
-  // Sous-domaines : abc.mailinator.com → mailinator.com
-  const parts = domain.split('.');
-  for (let i = 1; i < parts.length - 1; i++) {
-    if (BLOCKED_EMAIL_DOMAINS.has(parts.slice(i).join('.'))) return true;
-  }
-  return false;
-}
+const { isDisposableEmail: isBlockedEmail } = require('../services/disposable-domains');
 
 // POST /api/auth/register
 router.post('/register', async (req, res) => {
@@ -124,7 +111,7 @@ router.get('/verify-email', (req, res) => {
     db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(record.user_id);
     db.prepare('UPDATE email_verification_tokens SET used = 1 WHERE id = ?').run(record.id);
 
-    const newUser = db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(record.user_id);
+    const newUser = db.prepare('SELECT id, name, email FROM users WHERE id = ? AND COALESCE(is_blocked, 0) = 0').get(record.user_id);
     if (newUser) sendWelcomeEmail(newUser).catch(() => {});
 
     res.redirect('/login?verified=1');
@@ -141,7 +128,7 @@ router.post('/resend-verification', async (req, res) => {
     if (!email) return res.status(400).json({ error: 'Email obligatoire.' });
 
     const db = getDb();
-    const user = db.prepare('SELECT id, name, email, email_verified FROM users WHERE email = ?').get(email.toLowerCase().trim());
+    const user = db.prepare('SELECT id, name, email, email_verified FROM users WHERE email = ? AND COALESCE(is_blocked, 0) = 0').get(email.toLowerCase().trim());
 
     // Always return success to avoid email enumeration
     if (!user || user.email_verified) {
@@ -180,6 +167,9 @@ router.post('/login', async (req, res) => {
     const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email.toLowerCase().trim());
     if (!user) {
       return res.status(401).json({ error: 'Email ou mot de passe incorrect.' });
+    }
+    if (user.is_blocked) {
+      return res.status(403).json({ error: 'Compte suspendu. Contactez le support.', account_blocked: true });
     }
 
     // Check account lockout
@@ -287,7 +277,7 @@ router.post('/verify-otp', otpLimiter, async (req, res) => {
 
     const db = getDb();
     const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email.toLowerCase().trim());
-    if (!user) return res.status(401).json({ error: 'Code invalide ou expiré.' });
+    if (!user || user.is_blocked) return res.status(401).json({ error: 'Code invalide ou expiré.' });
 
     const record = db.prepare(
       'SELECT * FROM email_otp_tokens WHERE user_id = ? AND used = 0 ORDER BY created_at DESC LIMIT 1'
@@ -487,7 +477,7 @@ router.post('/forgot-password', async (req, res) => {
     if (!email) return res.status(400).json({ error: 'Email obligatoire.' });
 
     const db = getDb();
-    const user = db.prepare('SELECT id, name, email FROM users WHERE email = ?').get(email.toLowerCase().trim());
+    const user = db.prepare('SELECT id, name, email FROM users WHERE email = ? AND COALESCE(is_blocked, 0) = 0').get(email.toLowerCase().trim());
 
     // Always return success to avoid email enumeration
     if (!user) return res.json({ message: 'Si cet email existe, un lien de réinitialisation a été envoyé.' });

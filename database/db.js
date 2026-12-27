@@ -292,6 +292,11 @@ function migrateDatabase(db) {
       db.prepare("ALTER TABLE users ADD COLUMN login_locked_until DATETIME").run();
       console.log('Migration: login_locked_until ajouté à users.');
     }
+    if (!userCols.includes('is_blocked')) {
+      db.prepare("ALTER TABLE users ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0").run();
+      db.prepare("ALTER TABLE users ADD COLUMN blocked_reason TEXT").run();
+      console.log('Migration: is_blocked / blocked_reason ajoutés à users.');
+    }
   } catch(e) { console.error('Migration users email_verified/token_version:', e.message); }
 
   // Add promo_price and promo_request columns to products
@@ -667,6 +672,32 @@ function migrateDatabase(db) {
       db.prepare('INSERT OR IGNORE INTO site_settings (key, value) VALUES (?, ?)').run(key, new Date().toISOString());
     }
   } catch (e) { console.error('Migration reset 2FA admin:', e.message); }
+
+  // Blocage des comptes à email jetable (à chaque démarrage, pour couvrir les domaines ajoutés)
+  // Épargnés : admins, comptes débloqués manuellement, clients ayant déjà payé, vendeurs approuvés
+  try {
+    const { isDisposableEmail } = require('../services/disposable-domains');
+    const candidates = db.prepare(`
+      SELECT u.id, u.email, u.role,
+        (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id AND o.payment_status = 'paid') AS paid_orders,
+        (SELECT status FROM seller_profiles sp WHERE sp.user_id = u.id) AS seller_status
+      FROM users u
+      WHERE u.is_blocked = 0 AND u.role != 'admin' AND COALESCE(u.blocked_reason, '') != 'debloque_admin'
+    `).all().filter(u => isDisposableEmail(u.email));
+    const block = db.prepare(`UPDATE users SET is_blocked = 1, blocked_reason = 'email_jetable',
+      token_version = token_version + 1 WHERE id = ?`);
+    let blocked = 0;
+    for (const u of candidates) {
+      if (u.paid_orders > 0 || u.seller_status === 'approved') {
+        console.warn(`[SECURITE] Email jetable NON bloqué (à vérifier) : #${u.id} ${u.email} — ${u.paid_orders} commande(s) payée(s)${u.seller_status ? ', vendeur ' + u.seller_status : ''}`);
+        continue;
+      }
+      block.run(u.id);
+      blocked++;
+      console.warn(`[SECURITE] Compte bloqué (email jetable) : #${u.id} ${u.email}`);
+    }
+    if (blocked) console.warn(`[SECURITE] ${blocked} compte(s) à email jetable bloqué(s).`);
+  } catch (e) { console.error('Blocage emails jetables:', e.message); }
 
   console.log('Migration vérifiée.');
 }

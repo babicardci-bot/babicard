@@ -24,6 +24,11 @@ async function authenticateToken(req, res, next) {
       return res.status(401).json({ error: 'Utilisateur non trouvé.' });
     }
 
+    try {
+      const b = db.prepare('SELECT is_blocked FROM users WHERE id = ?').get(decoded.userId);
+      if (b && b.is_blocked) return res.status(403).json({ error: 'Compte suspendu. Contactez le support.', account_blocked: true });
+    } catch (_) { /* colonne pas encore migrée */ }
+
     // Reject token if user has logged out or changed password since it was issued
     if (decoded.tokenVersion !== undefined) {
       try {
