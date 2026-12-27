@@ -673,6 +673,20 @@ function migrateDatabase(db) {
     }
   } catch (e) { console.error('Migration reset 2FA admin:', e.message); }
 
+  // Essais de connexion (limitation par compte + IP)
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS login_failures (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      ip TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_login_failures_user ON login_failures(user_id, created_at);`);
+    db.prepare('DELETE FROM login_failures WHERE created_at < ?').run(new Date(Date.now() - 24 * 3600 * 1000).toISOString());
+    // L'ancien verrouillage global (par compte) n'est plus utilisé : on lève les blocages en cours
+    db.prepare('UPDATE users SET login_attempts = 0, login_locked_until = NULL WHERE login_locked_until IS NOT NULL OR login_attempts > 0').run();
+  } catch (e) { console.error('Migration login_failures:', e.message); }
+
   // Blocage des comptes à email jetable (à chaque démarrage, pour couvrir les domaines ajoutés)
   // Épargnés : admins, comptes débloqués manuellement, clients ayant déjà payé, vendeurs approuvés
   try {

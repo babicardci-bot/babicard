@@ -172,36 +172,32 @@ router.post('/login', async (req, res) => {
       return res.status(403).json({ error: 'Compte suspendu. Contactez le support.', account_blocked: true });
     }
 
-    // Check account lockout
-    if (user.login_locked_until && new Date(user.login_locked_until) > new Date()) {
-      const remaining = Math.ceil((new Date(user.login_locked_until) - new Date()) / 60000);
-      return res.status(429).json({ error: `Compte temporairement bloqué. Réessayez dans ${remaining} minute(s).` });
+    // Limitation des essais PAR COMPTE + IP (et non par compte seul) : sinon n'importe qui
+    // pourrait bloquer le compte du propriétaire en tapant 10 faux mots de passe.
+    // La tentative est enregistrée AVANT bcrypt (atomique) → les requêtes parallèles sont comptées.
+    const PER_IP_MAX = 10;          // essais / 30 min pour un même compte depuis une même IP
+    const GLOBAL_MAX = 100;         // essais / 30 min sur un compte, toutes IP confondues (attaque distribuée)
+    const otpProtected = ['admin', 'seller'].includes(user.role) && process.env.DISABLE_ADMIN_OTP !== 'true';
+    const since = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    const ip = req.ip || 'inconnue';
+    db.prepare('DELETE FROM login_failures WHERE user_id = ? AND created_at <= ?').run(user.id, since);
+    const attemptId = db.prepare('INSERT INTO login_failures (user_id, ip, created_at) VALUES (?, ?, ?)')
+      .run(user.id, ip, new Date().toISOString()).lastInsertRowid;
+    const ipCount = db.prepare('SELECT COUNT(*) c FROM login_failures WHERE user_id = ? AND ip = ? AND created_at > ?').get(user.id, ip, since).c;
+    const allCount = db.prepare('SELECT COUNT(*) c FROM login_failures WHERE user_id = ? AND created_at > ?').get(user.id, since).c;
+    if (ipCount > PER_IP_MAX || (!otpProtected && allCount > GLOBAL_MAX)) {
+      if (user.role === 'admin' && ipCount === PER_IP_MAX + 1) {
+        console.warn(`[SECURITE] Trop d'essais de connexion sur le compte admin #${user.id} depuis l'IP ${ip} — IP bloquée 30 min pour ce compte`);
+      }
+      return res.status(429).json({ error: 'Trop de tentatives. Réessayez dans 30 minutes.' });
     }
-
-    // Anti-course : la tentative est comptée AVANT la vérification (atomique), sinon des
-    // requêtes envoyées en parallèle liraient toutes le même compteur et contourneraient la limite.
-    const MAX_ATTEMPTS = 10;
-    const lockAccount = () => {
-      const lockedUntil = new Date(Date.now() + 30 * 60 * 1000).toISOString(); // 30 min
-      db.prepare('UPDATE users SET login_attempts = 0, login_locked_until = ? WHERE id = ?').run(lockedUntil, user.id);
+    const loginFailed = () => {
+      if (user.role === 'admin') console.warn(`[SECURITE] Échec de connexion admin #${user.id} depuis l'IP ${ip} (${ipCount}/${PER_IP_MAX})`);
     };
-    const reserved = db.prepare(`
-      UPDATE users SET login_attempts = COALESCE(login_attempts, 0) + 1
-      WHERE id = ? AND (login_locked_until IS NULL OR login_locked_until <= ?)
-      RETURNING login_attempts
-    `).get(user.id, new Date().toISOString());
-    if (!reserved) return res.status(429).json({ error: 'Compte temporairement bloqué. Réessayez plus tard.' });
-    if (reserved.login_attempts > MAX_ATTEMPTS) {
-      lockAccount();
-      return res.status(429).json({ error: 'Trop de tentatives. Compte bloqué 30 minutes.' });
-    }
 
     const isValid = await bcrypt.compare(password, user.password_hash);
     if (!isValid) {
-      if (reserved.login_attempts >= MAX_ATTEMPTS) {
-        lockAccount();
-        return res.status(429).json({ error: 'Trop de tentatives. Compte bloqué 30 minutes.' });
-      }
+      loginFailed();
       return res.status(401).json({ error: 'Email ou mot de passe incorrect.' });
     }
 
@@ -229,16 +225,14 @@ router.post('/login', async (req, res) => {
         window: 1
       });
       if (!totpValid) {
-        // Tentative déjà comptée ci-dessus (même verrouillage que le mot de passe)
-        if (reserved.login_attempts >= MAX_ATTEMPTS) {
-          lockAccount();
-          return res.status(429).json({ error: 'Trop de tentatives. Compte bloqué 30 minutes.' });
-        }
+        // Tentative déjà comptée ci-dessus (même limite que le mot de passe)
+        loginFailed();
         return res.status(401).json({ error: 'Code 2FA incorrect.', two_fa_required: true });
       }
     }
 
-    // Reset login attempts on success (mot de passe + 2FA validés)
+    // Succès (mot de passe + 2FA validés) : on efface les essais de cette IP
+    db.prepare('DELETE FROM login_failures WHERE user_id = ? AND (ip = ? OR id = ?)').run(user.id, ip, attemptId);
     db.prepare('UPDATE users SET login_attempts = 0, login_locked_until = NULL WHERE id = ?').run(user.id);
 
     // Email OTP obligatoire pour admin et vendeurs (désactivable via DISABLE_ADMIN_OTP=true)
