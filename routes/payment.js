@@ -295,6 +295,11 @@ router.post('/djamo/webhook', async (req, res) => {
 // POST /api/payment/simulate — Staging uniquement (admin)
 // Utilise POST /v1/charges/:id/pay de Djamo staging
 router.post('/simulate', authenticateToken, requireAdmin, async (req, res) => {
+  // Jamais en production : permettrait de marquer une commande payée et livrer des cartes sans paiement
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PAYMENT_SIMULATION !== 'true') {
+    console.warn('[SECURITE] Tentative de simulation de paiement en production par admin', req.user.id, 'IP', req.ip);
+    return res.status(403).json({ error: 'Simulation désactivée en production.' });
+  }
   try {
     const { order_id, success = true } = req.body;
     const db = getDb();
@@ -490,18 +495,27 @@ router.post('/mobilemoney/webhook', async (req, res) => {
                  : JSON.stringify(req.body));
 
     // Vérification signature HMAC-SHA256
-    const signature = req.headers['x-webhook-signature'];
-    const timestamp = req.headers['x-webhook-timestamp'];
+    // Deux formats acceptés :
+    //  - v2 : X-GeniusPay-Signature: t=<ts>,v1=<hex hmac(ts + "." + body)>
+    //  - v1 : X-Webhook-Signature: <hex> (+ X-Webhook-Timestamp optionnel)
+    const gpSig = req.headers['x-geniuspay-signature'];
+    let signature = req.headers['x-webhook-signature'];
+    let timestamp = req.headers['x-webhook-timestamp'];
+    if (gpSig) {
+      const parts = Object.fromEntries(String(gpSig).split(',').map(p => p.trim().split('=')).filter(p => p.length === 2));
+      signature = parts.v1;
+      timestamp = parts.t || req.headers['x-geniuspay-timestamp'];
+    }
     const webhookSecret = process.env.GENIUS_WEBHOOK_SECRET;
     if (!webhookSecret) {
       console.error('[MOBILE MONEY WEBHOOK] GENIUS_WEBHOOK_SECRET manquant — webhook rejeté');
       return res.status(401).json({ error: 'Webhook non configuré.' });
     }
     if (!signature) {
-      console.warn('[MOBILE MONEY WEBHOOK] Signature manquante — rejeté');
+      console.warn('[MOBILE MONEY WEBHOOK] Signature manquante — rejeté. En-têtes reçus:', Object.keys(req.headers).filter(h => /sign|genius|webhook/i.test(h)).join(','));
       return res.status(401).json({ error: 'Signature manquante.' });
     }
-    const sigToCheck = signature.startsWith('sha256=') ? signature.slice(7) : signature;
+    const sigToCheck = String(signature).startsWith('sha256=') ? String(signature).slice(7) : String(signature);
     const secretFull = webhookSecret;
     const secretStripped = webhookSecret.startsWith('whsec_') ? webhookSecret.slice(6) : webhookSecret;
     const payloadWithTs = timestamp ? `${timestamp}.${rawStr}` : rawStr;
@@ -510,7 +524,7 @@ router.post('/mobilemoney/webhook', async (req, res) => {
       try {
         const a = Buffer.from(hexA, 'hex');
         const b = Buffer.from(hexB, 'hex');
-        return a.length === b.length && crypto.timingSafeEqual(a, b);
+        return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
       } catch (_) { return false; }
     };
 
@@ -527,40 +541,55 @@ router.post('/mobilemoney/webhook', async (req, res) => {
       console.warn('[MOBILE MONEY WEBHOOK] Signature invalide — rejeté');
       return res.status(401).json({ error: 'Signature invalide.' });
     }
-    console.log('[MOBILE MONEY WEBHOOK] Signature valide');
+    console.log('[MOBILE MONEY WEBHOOK] Signature valide', gpSig ? '(format v2)' : '(format v1)');
 
     let body;
     try { body = JSON.parse(rawStr); } catch { return res.status(400).json({ error: 'Body invalide.' }); }
 
-    const event = req.headers['x-webhook-event'] || body.event;
+    // Normalisation des événements v2 (transaction.<statut>) vers les noms v1 (payment.*)
+    const rawEvent = req.headers['x-geniuspay-event'] || req.headers['x-webhook-event'] || body.event || body.event_type;
+    const V2_EVENTS = {
+      'transaction.completed': 'payment.success',
+      'transaction.failed': 'payment.failed',
+      'transaction.cancelled': 'payment.cancelled',
+      'transaction.refunded': 'payment.refunded',
+    };
+    const event = V2_EVENTS[rawEvent] || rawEvent;
     const data = body.data || body;
-    const reference = data.reference;
+    const refs = [data.reference, data.transaction_ref, data.external_reference, data.provider_reference].filter(Boolean).map(String);
+    const reference = refs[0];
 
     const db = getDb();
-    const order = db.prepare('SELECT * FROM orders WHERE payment_ref = ?').get(reference);
-    if (!order) {
+    let targetOrder = null;
+    for (const r of refs) {
+      targetOrder = db.prepare('SELECT * FROM orders WHERE payment_ref = ?').get(r);
+      if (targetOrder) break;
+    }
+    if (!targetOrder) {
       // Chercher par externalId format BABI-G-XXXX-{orderId}
-      const match = reference?.match(/BABI-G-[A-Z0-9]+-(\d+)$/);
-      if (match) {
-        const foundOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(parseInt(match[1]));
-        if (foundOrder) {
-          db.prepare('UPDATE orders SET payment_ref = ? WHERE id = ?').run(reference, foundOrder.id);
+      for (const r of refs) {
+        const match = r.match(/BABI-G-[A-Z0-9]+-(\d+)$/);
+        if (!match) continue;
+        targetOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(parseInt(match[1]));
+        if (targetOrder) {
+          db.prepare('UPDATE orders SET payment_ref = ? WHERE id = ?').run(r, targetOrder.id);
+          break;
         }
       }
     }
 
-    const targetOrder = order || (() => {
-      const match = reference?.match(/BABI-G-[A-Z0-9]+-(\d+)$/);
-      return match ? db.prepare('SELECT * FROM orders WHERE id = ?').get(parseInt(match[1])) : null;
-    })();
-
     if (!targetOrder) {
-      console.warn('[MOBILE MONEY WEBHOOK] Commande non trouvée pour ref:', reference);
+      console.warn('[MOBILE MONEY WEBHOOK] Commande non trouvée pour ref:', refs.join(' / '));
       return res.json({ received: true });
     }
 
     if (event === 'payment.success') {
       if (targetOrder.payment_status === 'paid') return res.json({ received: true, skipped: 'already_paid' });
+      // Alerte si le montant notifié est inférieur au total de la commande (le montant est fixé par notre serveur à l'initiation)
+      const paidAmount = Number(data.amount);
+      if (Number.isFinite(paidAmount) && paidAmount > 0 && Math.round(paidAmount) < Math.round(targetOrder.total_amount)) {
+        console.error('[SECURITE] [MOBILE MONEY WEBHOOK] Montant notifié inférieur au total — commande', targetOrder.id, ':', paidAmount, '<', targetOrder.total_amount, '— vérifier dans le dashboard GeniusPay');
+      }
       if (targetOrder.payment_status !== 'pending') console.warn('[MOBILE MONEY WEBHOOK] Paiement tardif sur commande', targetOrder.id, '(statut', targetOrder.payment_status + ')');
       if (!markOrderPaid(db, targetOrder.id)) return res.json({ received: true, skipped: 'not_payable' });
       await processDelivery(targetOrder.id);

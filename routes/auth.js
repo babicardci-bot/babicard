@@ -27,12 +27,18 @@ function isValidName(name) {
 
 // Domaines email bloqués (jetables / utilisés pour des attaques) — extensible via BLOCKED_EMAIL_DOMAINS=dom1.com,dom2.com
 const BLOCKED_EMAIL_DOMAINS = new Set([
-  'fldubai.com', 'euploading.com',
+  ...require('../services/disposable-domains'),
   ...(process.env.BLOCKED_EMAIL_DOMAINS || '').split(',').map(d => d.trim().toLowerCase()).filter(Boolean)
 ]);
 function isBlockedEmail(email) {
-  const domain = String(email).toLowerCase().trim().split('@').pop();
-  return BLOCKED_EMAIL_DOMAINS.has(domain);
+  const domain = String(email).toLowerCase().trim().split('@').pop().replace(/\.+$/, '');
+  if (BLOCKED_EMAIL_DOMAINS.has(domain)) return true;
+  // Sous-domaines : abc.mailinator.com → mailinator.com
+  const parts = domain.split('.');
+  for (let i = 1; i < parts.length - 1; i++) {
+    if (BLOCKED_EMAIL_DOMAINS.has(parts.slice(i).join('.'))) return true;
+  }
+  return false;
 }
 
 // POST /api/auth/register
@@ -182,16 +188,30 @@ router.post('/login', async (req, res) => {
       return res.status(429).json({ error: `Compte temporairement bloqué. Réessayez dans ${remaining} minute(s).` });
     }
 
+    // Anti-course : la tentative est comptée AVANT la vérification (atomique), sinon des
+    // requêtes envoyées en parallèle liraient toutes le même compteur et contourneraient la limite.
+    const MAX_ATTEMPTS = 10;
+    const lockAccount = () => {
+      const lockedUntil = new Date(Date.now() + 30 * 60 * 1000).toISOString(); // 30 min
+      db.prepare('UPDATE users SET login_attempts = 0, login_locked_until = ? WHERE id = ?').run(lockedUntil, user.id);
+    };
+    const reserved = db.prepare(`
+      UPDATE users SET login_attempts = COALESCE(login_attempts, 0) + 1
+      WHERE id = ? AND (login_locked_until IS NULL OR login_locked_until <= ?)
+      RETURNING login_attempts
+    `).get(user.id, new Date().toISOString());
+    if (!reserved) return res.status(429).json({ error: 'Compte temporairement bloqué. Réessayez plus tard.' });
+    if (reserved.login_attempts > MAX_ATTEMPTS) {
+      lockAccount();
+      return res.status(429).json({ error: 'Trop de tentatives. Compte bloqué 30 minutes.' });
+    }
+
     const isValid = await bcrypt.compare(password, user.password_hash);
     if (!isValid) {
-      const newAttempts = (user.login_attempts || 0) + 1;
-      const MAX_ATTEMPTS = 10;
-      if (newAttempts >= MAX_ATTEMPTS) {
-        const lockedUntil = new Date(Date.now() + 30 * 60 * 1000).toISOString(); // 30 min
-        db.prepare('UPDATE users SET login_attempts = 0, login_locked_until = ? WHERE id = ?').run(lockedUntil, user.id);
+      if (reserved.login_attempts >= MAX_ATTEMPTS) {
+        lockAccount();
         return res.status(429).json({ error: 'Trop de tentatives. Compte bloqué 30 minutes.' });
       }
-      db.prepare('UPDATE users SET login_attempts = ? WHERE id = ?').run(newAttempts, user.id);
       return res.status(401).json({ error: 'Email ou mot de passe incorrect.' });
     }
 
@@ -219,14 +239,11 @@ router.post('/login', async (req, res) => {
         window: 1
       });
       if (!totpValid) {
-        // Compte comme une tentative échouée (même verrouillage que le mot de passe)
-        const newAttempts = (user.login_attempts || 0) + 1;
-        if (newAttempts >= 10) {
-          const lockedUntil = new Date(Date.now() + 30 * 60 * 1000).toISOString();
-          db.prepare('UPDATE users SET login_attempts = 0, login_locked_until = ? WHERE id = ?').run(lockedUntil, user.id);
+        // Tentative déjà comptée ci-dessus (même verrouillage que le mot de passe)
+        if (reserved.login_attempts >= MAX_ATTEMPTS) {
+          lockAccount();
           return res.status(429).json({ error: 'Trop de tentatives. Compte bloqué 30 minutes.' });
         }
-        db.prepare('UPDATE users SET login_attempts = ? WHERE id = ?').run(newAttempts, user.id);
         return res.status(401).json({ error: 'Code 2FA incorrect.', two_fa_required: true });
       }
     }

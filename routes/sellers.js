@@ -470,8 +470,22 @@ router.post('/set-pin', authenticateToken, requireSeller, async (req, res) => {
     // If a PIN already exists, require the current one
     if (profile.withdrawal_pin) {
       if (!current_pin) return res.status(400).json({ error: 'Entrez votre code secret actuel pour le modifier.' });
+      // Même compteur que les retraits : sinon cette route permettrait de deviner le PIN sans limite
+      const reserved = db.prepare(`
+        UPDATE seller_profiles SET pin_attempts = COALESCE(pin_attempts, 0) + 1
+        WHERE user_id = ? AND (pin_locked_until IS NULL OR pin_locked_until <= ?)
+        RETURNING pin_attempts
+      `).get(req.user.id, new Date().toISOString());
+      if (!reserved) return res.status(429).json({ error: 'Trop de tentatives incorrectes. Réessayez plus tard.' });
+      const lock = () => db.prepare('UPDATE seller_profiles SET pin_attempts = 0, pin_locked_until = ? WHERE user_id = ?')
+        .run(new Date(Date.now() + 60 * 60 * 1000).toISOString(), req.user.id);
+      if (reserved.pin_attempts > 3) { lock(); return res.status(429).json({ error: 'Trop de tentatives incorrectes. Compte bloqué 1h.' }); }
       const valid = await bcrypt.compare(String(current_pin), profile.withdrawal_pin);
-      if (!valid) return res.status(400).json({ error: 'Code secret actuel incorrect.' });
+      if (!valid) {
+        if (reserved.pin_attempts >= 3) { lock(); return res.status(429).json({ error: 'Trop de tentatives incorrectes. Compte bloqué 1h.' }); }
+        return res.status(400).json({ error: 'Code secret actuel incorrect.' });
+      }
+      db.prepare('UPDATE seller_profiles SET pin_attempts = 0, pin_locked_until = NULL WHERE user_id = ?').run(req.user.id);
     }
 
     const hashed = await bcrypt.hash(pin, 10);
@@ -497,27 +511,36 @@ router.post('/withdraw', authenticateToken, requireSeller, async (req, res) => {
         return res.status(400).json({ error: 'Code secret requis pour effectuer un retrait.' });
       }
 
-      // Check if account is locked
-      if (profile.pin_locked_until && new Date(profile.pin_locked_until) > new Date()) {
-        const remaining = Math.ceil((new Date(profile.pin_locked_until) - new Date()) / 60000);
+      // Anti-course : tentative comptée atomiquement AVANT la vérification bcrypt
+      const MAX_ATTEMPTS = 3;
+      const reserved = db.prepare(`
+        UPDATE seller_profiles SET pin_attempts = COALESCE(pin_attempts, 0) + 1
+        WHERE user_id = ? AND (pin_locked_until IS NULL OR pin_locked_until <= ?)
+        RETURNING pin_attempts
+      `).get(req.user.id, new Date().toISOString());
+      const lockPin = () => {
+        // Délai exponentiel : 1h après 3 échecs, 6h après rechute, 24h après
+        const prevLock = profile.pin_locked_until ? new Date(profile.pin_locked_until) : null;
+        const lockMinutes = prevLock && prevLock > new Date(Date.now() - 60 * 60 * 1000) ? 360 :
+                            prevLock && prevLock > new Date(Date.now() - 6 * 60 * 60 * 1000) ? 1440 : 60;
+        const lockedUntil = new Date(Date.now() + lockMinutes * 60 * 1000).toISOString();
+        db.prepare('UPDATE seller_profiles SET pin_attempts = 0, pin_locked_until = ? WHERE user_id = ?').run(lockedUntil, req.user.id);
+        return lockMinutes >= 1440 ? '24h' : lockMinutes >= 360 ? '6h' : '1h';
+      };
+      if (!reserved) {
+        const remaining = profile.pin_locked_until ? Math.max(1, Math.ceil((new Date(profile.pin_locked_until) - new Date()) / 60000)) : 60;
         return res.status(429).json({ error: `Trop de tentatives incorrectes. Réessayez dans ${remaining} minute(s).` });
+      }
+      if (reserved.pin_attempts > MAX_ATTEMPTS) {
+        return res.status(429).json({ error: `Trop de tentatives incorrectes. Compte bloqué ${lockPin()}.` });
       }
 
       const valid = await bcrypt.compare(String(withdrawal_pin), profile.withdrawal_pin);
       if (!valid) {
-        const newAttempts = (profile.pin_attempts || 0) + 1;
-        const MAX_ATTEMPTS = 3;
-        if (newAttempts >= MAX_ATTEMPTS) {
-          // Délai exponentiel : 1h après 3 échecs, 6h après rechute, 24h après
-          const prevLock = profile.pin_locked_until ? new Date(profile.pin_locked_until) : null;
-          const lockMinutes = prevLock && prevLock > new Date(Date.now() - 60 * 60 * 1000) ? 360 :
-                              prevLock && prevLock > new Date(Date.now() - 6 * 60 * 60 * 1000) ? 1440 : 60;
-          const lockedUntil = new Date(Date.now() + lockMinutes * 60 * 1000).toISOString();
-          db.prepare('UPDATE seller_profiles SET pin_attempts = 0, pin_locked_until = ? WHERE user_id = ?').run(lockedUntil, req.user.id);
-          return res.status(429).json({ error: `Trop de tentatives incorrectes. Compte bloqué ${lockMinutes >= 1440 ? '24h' : lockMinutes >= 360 ? '6h' : '1h'}.` });
+        if (reserved.pin_attempts >= MAX_ATTEMPTS) {
+          return res.status(429).json({ error: `Trop de tentatives incorrectes. Compte bloqué ${lockPin()}.` });
         }
-        db.prepare('UPDATE seller_profiles SET pin_attempts = ? WHERE user_id = ?').run(newAttempts, req.user.id);
-        return res.status(400).json({ error: `Code secret incorrect. ${MAX_ATTEMPTS - newAttempts} tentative(s) restante(s).` });
+        return res.status(400).json({ error: `Code secret incorrect. ${MAX_ATTEMPTS - reserved.pin_attempts} tentative(s) restante(s).` });
       }
 
       // Reset attempts on success
